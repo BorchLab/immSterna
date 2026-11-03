@@ -1,0 +1,57 @@
+## The full-replicate null simulations, which are the real acceptance
+## criterion for this package and are far too slow for `make green`.
+##
+## The Makefile says these run nightly in CI. This is that claim.
+## A green `R CMD check` over a suite that only checks formulas against
+## their own closed forms proves nothing about whether a formula is a
+## p-value, so the levels get re-verified on a schedule rather than only
+## when somebody happens to touch the file.
+on:
+  schedule:
+    ## 05:40 UTC, every day. Off the hour, because the hour is when every
+    ## other scheduled job on the platform is queued.
+    - cron: '40 5 * * *'
+  workflow_dispatch:
+
+name: validate
+
+permissions: read-all
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    ## Minutes to hours. The ceiling is the runner's own six.
+    timeout-minutes: 340
+
+    env:
+      GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
+      _R_CHECK_FORCE_SUGGESTS_: false
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          bioc-version: release
+          use-public-rspm: true
+
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          extra-packages: any::pkgload
+          needs: check
+
+      - name: Install the package
+        run: R CMD INSTALL --no-multiarch --with-keep.source .
+        shell: bash
+
+      - name: Full-replicate nulls
+        run: |
+          res <- testthat::test_dir("tests/validation", stop_on_failure = FALSE)
+          df <- as.data.frame(res)
+          cat("\n==== validation summary ====\n")
+          print(df[, c("file", "test", "nb", "failed", "error", "skipped")])
+          bad <- sum(df$failed) + sum(df$error)
+          ## The measured numbers are the output, so they are printed
+          ## whether or not the run passed. Then it fails.
+          if (bad > 0L) stop(sprintf("%d validation failure(s)", bad))
+        shell: Rscript {0}

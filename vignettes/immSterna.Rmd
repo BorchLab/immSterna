@@ -1,0 +1,316 @@
+---
+title: "Shared continuous-time basis decomposition of clonal trajectories"
+author: "Nick Borcherding"
+output:
+  BiocStyle::html_document:
+    toc_float: true
+vignette: >
+  %\VignetteIndexEntry{immSterna}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(collapse = TRUE, comment = "#>", fig.width = 7,
+                      fig.height = 4, dpi = 100)
+```
+
+# What this package models
+
+Longitudinal repertoire data is irregularly sampled, ragged, and varies by
+orders of magnitude in sequencing depth. immSterna models every clone's
+frequency trajectory as
+
+$$\mu_i(t) = s_i \sum_{k=1}^{K} \beta_{ik}\, b_k(t)$$
+
+with a basis $b_k$ shared across every clone, weights $\beta_i$ on the simplex, 
+and $s_i$ the clone's amplitude. Shape and size are separated on purpose: 
+$\beta_i$ says what a clone's trajectory looks like and $s_i$ says how big it is.
+
+Two engines sit behind one interface. `engine = "sterna"` is the rebuild.
+`engine = "decomptcr"` reproduces the published DecompTCR code path, so a
+published result can be reproduced directly.
+
+```{r load, message = FALSE}
+library(immSterna)
+```
+
+# Building a trajectory set
+
+Nothing is inferred. Every column is read because the caller named it, and a
+missing one is an error rather than a guess.
+
+```{r simulate}
+tr <- simulateTrajectories(
+  n.group = 6,
+  n.clone = 25, K = 3,
+  times = c(0, 30, 90, 180, 365),
+  condition = rep(c("stable", "rejecting"), each = 3),
+  condition.effect = c(1.2, 0, 0),
+  seed = 1
+)
+tr
+```
+
+A real cohort arrives as a long table instead, and `combineTrajectories()`
+takes it with the same contract: a clone key, a time column, a depth column,
+and a grouping.
+
+## The three observation states
+
+A clone-sample pair is one of three things, and conflating the last two is the 
+most common error in this kind of analysis.
+
+| state | meaning |
+|---|---|
+| `count > 0` | observed, carrying its depth |
+| `count == 0` inside the clone's block | looked for and not found, which is informative in proportion to depth |
+| outside the block | never sampled, contributing nothing |
+
+No sentinel value is stored. The third state is derived from the observable
+block, which is why a negative count is a validity error rather than data.
+
+# Fitting
+
+`lambda` and `seed` have no defaults. A factorization of this kind is
+permutation-invariant and only weakly identified, so an unseeded fit is not
+reproducible and is not a result. The smoothing weight is the same class of
+problem: a basis fitted at one weight and a basis fitted at another are
+different estimates.
+
+```{r fit}
+fit <- runSterna(tr, n.basis = 3, lambda = 0.1, seed = 1)
+fit
+```
+
+Counts enter a negative binomial likelihood with each sample's depth as a log
+offset, so a clone missing from a shallow sample costs almost nothing while the
+same absence from a deep one is strong evidence. The per-clone shape weights
+and amplitudes are random effects, integrated out by the Laplace approximation.
+Maximizing the joint likelihood in the dispersion alongside incidental
+parameters that grow with the sample is the Neyman-Scott problem, and against
+a true dispersion of 20 the joint estimate is 271 at five timepoints per clone.
+
+```{r basis}
+plotBasis(fit)
+```
+
+```{r trajectories, fig.height = 5}
+plotTrajectory(fit, top = 6)
+```
+
+```{r heatmap, fig.height = 5}
+plotWeightHeatmap(fit)
+```
+
+```{r flow}
+plotCloneFlow(fit, top = 30)
+```
+
+Every plotting function takes `export.table = TRUE` and returns the data it
+would have drawn, so a number behind a panel can be checked without re-deriving
+it.
+
+# What the basis does and does not identify
+
+This is the part worth reading twice. A shared non-negative decomposition with
+simplex weights is identified only up to the convex hull of the weights that
+actually occur. With $K = 2$, take
+
+$$b_1' = a\,b_1 + (1-a)\,b_2, \qquad b_2' = b_2$$
+
+and reweight every clone by $\beta_1' = \beta_1 / a$ and
+$\beta_2' = \beta_2 - \beta_1(1-a)/a$. The rows stay on the simplex and
+stay non-negative for any $a$ at or above $\max_i \beta_{i1}$. On a
+fixture the two bases differ at a correlation of 0.995 while every clone's
+mean at every time agrees to `2.2e-16`.
+
+The measured consequence: mean trajectories recover at a log-scale correlation
+of 0.93 and amplitudes at 0.96, while the worst-matched basis component
+recovers at 0.34 and is sometimes anti-correlated. Read the fitted trajectories
+with confidence.
+
+A second limit, measured on data where nothing happens over time, over twenty
+data seeds at each of two cohort sizes:
+
+| clones | K | converged | weights collapsed | component flatness |
+|---|---|---|---|---|
+| 357 | 1 | 20/20 | n/a | 0.941 - 0.985 |
+| 357 | 2 | 15/20 | 13/20 | 0.022 - 0.983 |
+| 357 | 3 | 1/20 | 0/20 | 0.003 - 0.535 |
+| 944 | 1 | 20/20 | n/a | 0.963 - 0.990 |
+| 944 | 2 | 15/20 | 15/20 | 0.066 - 0.986 |
+| 944 | 3 | 0/20 | 0/20 | 0.227 - 0.465 |
+
+Component flatness is the worst per-component ratio of minimum to maximum.
+At one component the fit invents nothing on every seed. At two it either
+puts every clone at the prior mean, which looks flat because the two
+components are then identified only through their mixture, or it finds the
+likelihood's own preferred answer, which has the components swinging five-
+to fifteenfold on data where nothing happened. Those two outcomes are 40 of
+40: a flat-looking fit at `K = 2` on structureless data is a collapsed fit,
+and `runSterna()` warns when that is what you have. At three components the
+fit does not converge at all.
+
+# Choosing a component count
+
+`selectK()` splits the groups into folds, fits the shared parameters without
+each fold, and scores that fold's clones under those parameters with each
+clone's weights and amplitude integrated out. Every clone is scored exactly
+once, by a basis fitted without its group.
+
+$$D_K = -2 \sum_i \log \int p(y_i \mid \eta_i, s_i, \psi_K)\,
+  p(\eta_i \mid \psi_K)\, p(s_i \mid \psi_K)\, d\eta_i\, ds_i$$
+
+The difference $D_K - D_1$ is what an extra component bought.
+
+```{r selectk, message = FALSE}
+curve <- selectK(tr, n.basis = 1:3, lambda = 0.1, seed = 1,
+                 nest.by = ".block", n.fold = 3, n.start = 1)
+curve[, c("n.basis", "delta", "se", "p.value", "collapsed", "selected")]
+```
+
+The fixture above has six subjects, which is not enough. Measured on
+cohorts of 16 groups by 25 clones, four data seeds per cell:
+
+| sampling days | true 1 | true 2 | true 3 |
+|---|---|---|---|
+| 4 | 1, 1, 1, 1 | 1, 2, 2, 2 | 2, 1, 2, 1 |
+| 6 | 1, 1, 1, 1 | 2, 2, 2, 2 | 3, 4, 3, 3 |
+
+Seven of twelve right at four days, eleven of twelve at six, and every
+error at four days is an under-call. That is the sampling design and not the rule:
+with four days the observable clone-by-time mean matrix has rank at most
+four, so telling three components from two sits near the ceiling of what
+the design can express, whatever the cohort size. Groups buy power and
+clones buy much less, because the differences tested are per held-out
+group.
+
+At forty clones per group it is sharper: one component on 24 of 24 structureless 
+cohorts and two real components on 16 of 16.
+
+For a cohort too large to score whole, subsample clones *within* each group and 
+keep every group, so the fold structure is unchanged. The selected count 
+survives a halving on two of two cohorts of about 1,100 clones and survives a 
+quartering on neither.
+
+One diagnostic is read. A candidate whose every fold fit collapsed, in the 
+sense of `runSterna()`'s weight-collapse warning, is refused outright. Its 
+components are the same curve, so its held-out score is the one-component score 
+and the difference between them is arithmetic: on one structureless cohort that 
+gave a `delta` of $-2.4\times10^{-4}$ against a standard error of 
+$2.3\times10^{-4}$, a p-value computed from the last bit of a subtraction.
+
+`basisStability()` answers the other question. Having chosen `K`, are the
+components it gives back the same ones on a refit?
+
+```{r stability, message = FALSE}
+basisStability(tr, n.basis = 2:3, lambda = 0.1, seed = 1, n.seed = 3)
+```
+
+Components are matched by solving the assignment problem on their correlation 
+matrix, never by label, because peak-time ordering is not stable across refits. 
+Read `worst.component` before quoting an individual component: a high median 
+with a low worst means most of them reproduce and one does not.
+
+This cannot choose `K`, and it is worth saying why not, because it is the
+obvious thing to try. Agreement between refits measures how well identified the 
+decomposition is, not whether what it found is real.
+
+# Merging and assignment
+
+A decomposition fitted with more components than the data support ends up
+with near-duplicates.
+
+```{r merge}
+merged <- mergeBases(fit, method = "correlation", height = 0.3)
+mergeError(merged)
+```
+
+`mergeError()` is the largest relative change in any clone's mean trajectory. 
+Merging leaves the trajectories alone only if every clone used the merged 
+components in the same proportions, so the number is not decoration.
+
+Turning a dense weight vector into membership of a group is a modeling decision 
+too.
+
+```{r assign}
+assigned <- assignClones(fit, method = "dominant")
+table(assigned$component)
+```
+
+`"dominant"` is the default and the only rule of the three that partitions the 
+clones. `"knee"` reproduces the published step, which gives each component its 
+own cutoff, so a clone can belong to several groups or to none, and the group 
+sizes need not sum to the cohort.
+
+# Testing enrichment
+
+```{r enrich}
+res <- testEnrichment(fit, condition = "condition", nest.by = ".block",
+                      seed = 1, n.perm = 999)
+res[, c("component", "group1", "group2", "p.value", "p.adjusted")]
+```
+
+`nest.by` has no default. Clones are nested in subjects and share a trajectory 
+by construction, so a test that treats them as independent observations carries 
+a false positive rate far above its nominal level. The permutation is over 
+subjects, which keeps each subject's clones together. `method = "clone"` is 
+available for reproducing a clone-level analysis, and warns with the rate it 
+carries.
+
+# B-cell lineages
+
+Somatic hypermutation fragments one lineage into many exact sequences, so a 
+trajectory built on exact sequences splits one clone's history into pieces. 
+`callLineages()` calls lineages first, pooling every timepoint inside a scope, 
+and names each one by a hash of its own member sequences so that the name is 
+reproducible across runs and a singleton is a lineage rather than an `NA`.
+
+On a repertoire of 25 known lineages plus 300 unrelated background sequences, 
+`scoper` recovers the truth at an adjusted Rand index of 1.000 while exact 
+matching scores 0.065.
+
+```{r lineage, eval = FALSE}
+called <- callLineages(contigs,
+                       junction.by = "junction",
+                       v.by = "v_call",
+                       j.by = "j_call",
+                       scope.by = "subject",
+                       method = "scoper")
+
+tr <- combineTrajectories(
+  called,
+  clone.key = cloneKey("column", clone.call = "lineage",
+                       scope.by = "subject"),
+  time.by = "day",
+  sample.by = "sample",
+  depth.by = "depth",
+  count.by = "count",
+  group.by = "subject"
+)
+```
+
+# The faithful engine
+
+```{r faithful, eval = FALSE}
+fit2 <- runSterna(tr,
+                  n.basis = 10,
+                  seed = 1,
+                  engine = "decomptcr")
+```
+
+Its joint log density, gradient and optimizer path are checked against the
+published Pyro model pointwise, to machine precision. Final fits are not
+compared and cannot be, because Adam from two random number streams
+lands in different local optima. The pointwise objective is the invariant
+that a port can hold.
+
+`lambda` is an error for this engine rather than an ignored argument,
+because the published model has no penalty on its basis.
+
+# Session information
+
+```{r session}
+sessionInfo()
+```

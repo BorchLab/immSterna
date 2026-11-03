@@ -1,0 +1,73 @@
+Package: immSterna
+Title: Shared Continuous-Time Basis Decomposition of Clonal Trajectories
+Version: 0.99.0
+Authors@R:
+    person("Nick", "Borcherding", email = "ncborch@gmail.com",
+           role = c("aut", "cre"))
+Description: Decomposes longitudinal TCR and BCR clonal frequency
+    trajectories into a small library of basis functions of continuous
+    time that are shared across all clones, together with per-clone
+    weights on the simplex. Handles irregular sampling without binning,
+    carries sequencing depth into the likelihood so that an unobserved
+    clone in a shallow sample is weighted by how hard anyone looked, and
+    supports B-cell receptor data through clonal lineages rather than
+    exact sequences. Provides both a faithful port of the published
+    DecompTCR method and a rebuilt model with a count likelihood, an
+    identifiable spline basis, and group-level tests that hold their
+    nominal level when clones are nested within subjects.
+License: MIT + file LICENSE
+biocViews:
+    Software,
+    ImmunoOncology,
+    Regression,
+    TimeCourse,
+    Sequencing,
+    SingleCell
+URL: https://github.com/BorchLab/immSterna,
+    https://borchlab.github.io/immSterna
+BugReports: https://github.com/BorchLab/immSterna/issues
+Encoding: UTF-8
+Roxygen: list(markdown = TRUE)
+Depends:
+    R (>= 4.5.0)
+Imports:
+    methods,
+    stats,
+    utils,
+    Matrix,
+    S4Vectors,
+    SummarizedExperiment,
+    cli,
+    RTMB,
+    splines,
+    ggplot2
+Suggests:
+    immApex,
+    mgcv,
+    scRepertoire (> 2.6.2),
+    SingleCellExperiment,
+    SeuratObject,
+    scoper,
+    shazam,
+    dowser,
+    splines2,
+    digest,
+    clue,
+    quadprog,
+    numDeriv,
+    lme4,
+    VGAM,
+    fdapace,
+    ggalluvial,
+    testthat (>= 3.0.0),
+    knitr,
+    rmarkdown,
+    BiocStyle,
+    spelling,
+    covr,
+    withr,
+    lintr
+VignetteBuilder: knitr
+Config/testthat/edition: 3
+Language: en-US
+Config/roxygen2/version: 8.0.0

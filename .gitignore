@@ -1,0 +1,13 @@
+.Rproj.user
+.Rhistory
+.RData
+.DS_Store
+*.tar.gz
+*.Rcheck
+docs/
+coverage.html
+src/*.o
+src/*.so
+
+# The M0 spike scripts
+data-raw/spikes/

@@ -1,0 +1,12 @@
+^.*\.Rproj$
+^\.Rproj\.user$
+^Makefile$
+^CLAUDE\.md$
+^_pkgdown\.yml$
+^docs$
+^\.github$
+^data-raw$
+^coverage\.html$
+^\.lintr$
+^scratch$
+^pkgdown$

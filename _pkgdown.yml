@@ -1,0 +1,68 @@
+url: https://borchlab.github.io/immSterna
+
+template:
+  bootstrap: 5
+
+reference:
+  - title: Building a trajectory set
+    desc: >
+      Declared input contracts. Nothing is inferred and no column name is
+      sniffed.
+    contents:
+      - combineTrajectories
+      - cloneKey
+      - trajectoryDesign
+      - callLineages
+  - title: Fitting
+    desc: >
+      One interface, two engines. The rebuild, and a faithful port of the
+      published code path.
+    contents:
+      - runSterna
+      - sternaControl
+      - decomptcrControl
+  - title: Reading a fit
+    desc: >
+      Point estimates, and conditional intervals for the per-clone
+      quantities. Aggregating clones to a group is a choice, so the
+      aggregation is named in the stamp.
+    contents:
+      - basisCurves
+      - cloneWeights
+      - groupWeights
+  - title: Choosing a component count
+    desc: >
+      How many shared components the data supports, and whether the ones
+      it gives back are the same on a refit. Two different questions.
+    contents:
+      - selectK
+      - basisStability
+  - title: Post-processing
+    desc: >
+      Merging near-duplicate components, and turning dense weights into
+      membership. Both are modeling decisions.
+    contents:
+      - mergeBases
+      - mergeError
+      - assignClones
+  - title: Testing
+    contents:
+      - testEnrichment
+  - title: Figures
+    contents:
+      - starts_with("plot")
+  - title: Printing
+    desc: >
+      Separate fits, one per level of an annotation, print what they are
+      and what they are not.
+    contents:
+      - print.SternaFitList
+  - title: Simulation
+    desc: >
+      The generative model the recovery and null simulations run on.
+    contents:
+      - simulateTrajectories
+  - title: Classes
+    contents:
+      - TrajectorySet-class
+      - SternaFit-class
