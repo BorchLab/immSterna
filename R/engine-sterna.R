@@ -593,8 +593,13 @@ sternaControl <- function(likelihood = c("nbinom", "beta-binomial"),
   v0 <- obj$fn(par)
   p1 <- par; p1[j] <- p1[j] + dir * eps
   p2 <- par; p2[j] <- p2[j] + dir * eps * 10
-  d1 <- abs(obj$fn(p1) - v0)
-  d2 <- abs(obj$fn(p2) - v0)
+  ## as.numeric() because the Laplace objective returns its value carrying
+  ## the `logarithm` attribute from the determinant inside it, and `abs()`
+  ## keeps attributes. The non-finite branch below assigns a bare `Inf` and
+  ## so strips it, which made `jump` an attributed number exactly when the
+  ## probe was finite and a bare one when it was not.
+  d1 <- as.numeric(abs(obj$fn(p1) - v0))
+  d2 <- as.numeric(abs(obj$fn(p2) - v0))
   ## Leave the inner warm start where the fit left it.
   obj$fn(par)
   finite <- is.finite(d1) && is.finite(d2)

@@ -122,6 +122,25 @@ test_that("the same code on the same platform gives the same answer", {
   )
 })
 
+test_that("the fields excluded from the comparison are present and named", {
+  ## An exclusion list that names nothing excludes nothing, and an
+  ## exclusion list naming a field the fixture does not carry would hide a
+  ## field disappearing. Both halves are asserted so the list cannot drift
+  ## into being decorative.
+  old <- .frozen()
+  expect_gt(length(.SHARED_NOT_COMPARED), 0L)
+  expect_true(all(.SHARED_NOT_COMPARED %in% names(old$shared)))
+  ## And the exclusion is doing something: perturbing an excluded field
+  ## passes the comparison while perturbing a compared one does not.
+  bent <- old
+  bent$shared$status <- old$shared$status + 1L
+  expect_identical(.regressionCompare(old, bent, tolerance = 1e-3),
+                   character(0L))
+  bent2 <- old
+  bent2$shared$objective <- old$shared$objective * 2
+  expect_gt(length(.regressionCompare(old, bent2, tolerance = 1e-3)), 0L)
+})
+
 test_that("the fixture was frozen on a converged fit", {
   ## The reason this cohort and not a smaller one. If a future change to
   ## the engine makes this fit stop converging, the tables above go on

@@ -121,7 +121,7 @@ test_that("a declared column absent from one list element still resolves", {
                         min.timepoints = 1L),
     "Scope column .*subject.* holds"
   )
-  ## Declaring it at sample level is the fix, and it is honoured.
+  ## Declaring it at sample level is the fix, and it is honored.
   meta <- data.frame(row.names = c("a0", "a30"), subject = c("A", "A"))
   tr <- .quiet(combineTrajectories(l, clone.key = .scKey(), time.by = "day",
                                    sample.meta = meta, min.timepoints = 1L))

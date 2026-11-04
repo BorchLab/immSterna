@@ -125,7 +125,7 @@ test_that("a clone split leaks, in the weights, and only when groups differ", {
   expect_gte(sum(hi$tv.c < hi$tv.g), 8L)
   expect_lt(mean(hi$tv.c - hi$tv.g), 0)
 
-  ## And the mechanizm, which is what makes it a leak rather than a
+  ## And the mechanism, which is what makes it a leak rather than a
   ## coincidence: with no between-group variation there is nothing to
   ## leak, and the direction becomes a coin flip. Measured 6 of 9.
   expect_lte(sum(lo$tv.c < lo$tv.g), ceiling(0.8 * nrow(lo)))

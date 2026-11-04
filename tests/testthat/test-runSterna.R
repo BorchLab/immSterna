@@ -107,7 +107,7 @@ test_that("accessors return what they promise and stamp their tables", {
   expect_error(basisCurves(tr), "SternaFit")
 })
 
-test_that("a fixed dispersion is honoured exactly", {
+test_that("a fixed dispersion is honored exactly", {
   tr <- .toySim(K = 2L)
   fit <- .hush(runSterna(tr, n.basis = 2L, lambda = 0.1, seed = 3L,
                          control = sternaControl(dispersion = 12)))

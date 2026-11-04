@@ -54,7 +54,7 @@ if (!is.null(old)) {
   }
   ## The method version is the part a reader of a published number needs.
   ## If a table moved and its stamp did not, that is the error this whole
-  ## mechanizm exists to make visible, so it is named here as well as in
+  ## mechanism exists to make visible, so it is named here as well as in
   ## the test.
   unbumped <- character(0L)
   for (nm in names(new)) {

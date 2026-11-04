@@ -364,7 +364,7 @@ test_that("a censored observation enters the integral as a tail", {
   ## A measured zero under a detection floor above one is not a zero. It
   ## says the count was below the floor, so its contribution is the
   ## negative binomial lower tail and not its density at zero. The branch
-  ## is checked against an integrator honouring the same contract, since
+  ## is checked against an integrator honoring the same contract, since
   ## no other fixture in this file has a floor.
   n.clone <- 24L
   times <- c(0, 30, 90, 180)

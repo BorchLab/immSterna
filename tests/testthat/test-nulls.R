@@ -40,7 +40,7 @@ test_that("N1 positive control: the clone-level test does not", {
   expect_gt(clone$family, 0.8)
 })
 
-test_that("N1 mechanizm: the nesting is what breaks it", {
+test_that("N1 mechanism: the nesting is what breaks it", {
   skip_if_not_installed("withr")
   ## Stronger than asserting the comparator fails: with the between-unit
   ## variation removed the clone-level test recovers, so the inflation

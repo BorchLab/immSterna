@@ -14,7 +14,7 @@
 ## objective returns NaN. The reported gradient is a finite difference
 ## across that cliff, which is why it reads 1e8 rather than 1e-4.
 ##
-## These tests pin the mechanizm. Two of them assert the defect is still
+## These tests pin the mechanism. Two of them assert the defect is still
 ## present, deliberately, so that fixing the engine breaks them and the
 ## guard has to be updated on purpose rather than drifting.
 
@@ -121,27 +121,89 @@ test_that("K = 1 cannot hit this, because a scalar block cannot be flat", {
   expect_lt(o1$gradient.norm, ctl$grad.tol)
 })
 
+.stepStub <- function(mode) {
+  ## `.sternaStepTest()` reads only `gr` and `fn`. The gradient picks the
+  ## coordinate to probe and its sign picks the direction, and the
+  ## objective supplies the two probe values. Nothing else is touched, so
+  ## both cases can be written down exactly instead of fitted for.
+  par0 <- c(log.theta = 1, eta.sd = 2)
+  obj <- list(
+    gr = function(p) c(0.5, -3),
+    fn = function(p) {
+      off <- max(abs(unname(p) - unname(par0)))
+      if (off == 0) return(100)
+      ## A failed inner solve returns nothing usable at either probe.
+      if (identical(mode, "failed")) return(NaN)
+      ## A mode flip shifts the objective by about a constant, so the far
+      ## probe is roughly twice the near one and the ratio looks benign.
+      100 + if (off > 5e-7) 1.0 else 0.5
+    }
+  )
+  list(obj = obj, par = par0)
+}
+
 test_that("the step test distinguishes a failed inner solve from a mode flip", {
-  ## This guard previously asserted the defect, and was updated on purpose
-  ## when the engine learned to tell the two apart.
+  ## Written against a stub rather than a fit, because the claim is about
+  ## how `.sternaStepTest()` branches and not about any cohort. Whether a
+  ## real fit lands on the positive-definite boundary is a property of the
+  ## platform's linear algebra, which the block below handles.
   ##
-  ## The trap is still present in `jump` and `ratio` and so is still
-  ## asserted here: a non-finite probe collapses to `jump = Inf` and
-  ## `ratio = 1`, which satisfies `jump > 0.01 && ratio < 3`, the condition
-  ## for the benign mode-flip message. Anything reading only those two
-  ## fields will still misclassify an indefinite inner Hessian.
-  ##
-  ## What changed is that `finite` now records which case it was, and
-  ## `.fitSterna()` consults it together with `.cloneConditioning()` before
-  ## choosing a message. See `test-conditioning.R` for the fit-level
-  ## behavior.
+  ## The point is that the two cases are indistinguishable from `jump` and
+  ## `ratio`. Both satisfy `jump > 0.01 && ratio < 3`, the condition for
+  ## the benign mode-flip message, so anything reading only those two
+  ## fields misclassifies an indefinite inner Hessian. `finite` is the
+  ## field that separates them, and `.fitSterna()` consults it together
+  ## with `.cloneConditioning()` before choosing a message. See
+  ## test-conditioning.R for the fit-level behavior.
+  bad <- .stepStub("failed")
+  flip <- .stepStub("flip")
+  sb <- .sternaStepTest(bad$obj, bad$par)
+  sf <- .sternaStepTest(flip$obj, flip$par)
+
+  ## The same coordinate is probed in both, or they are not comparable.
+  expect_identical(sb$index, sf$index)
+  expect_identical(sb$parameter, "eta.sd")
+
+  ## The trap, stated as the thing it is: one condition, both cases.
+  trap <- function(x) isTRUE(x$jump > 0.01) && isTRUE(x$ratio < 3)
+  expect_true(trap(sb))
+  expect_true(trap(sf))
+
+  ## And the field that avoids it, which is the only one that differs.
+  expect_false(sb$finite)
+  expect_true(sf$finite)
+
+  ## The values each case collapses to.
+  expect_identical(sb$jump, Inf)
+  expect_identical(sb$ratio, 1)
+  expect_equal(sf$jump, 0.5)
+  expect_equal(sf$ratio, 2)
+})
+
+test_that("a real fit can reach the failed-inner-solve case", {
+  ## That the branch above is reachable from data and not only from a
+  ## stub. Whether this cohort lands on the boundary depends on the
+  ## linear algebra underneath: it is singular on aarch64-apple-darwin20
+  ## under R 4.5.0 and is not on darwin23 under R 4.6.2, where the same
+  ## fit returns jump 2.2, ratio 1.084 and finite TRUE. So it is skipped
+  ## where it does not arise rather than asserted everywhere.
   f <- .singularFixture()
   step <- .sternaStepTest(f$obj, f$opt$par)
 
+  ## Whatever this platform does, both fields are plain numbers. The
+  ## Laplace objective returns its value carrying the `logarithm`
+  ## attribute from the determinant inside it and `abs()` keeps
+  ## attributes, while the non-finite branch assigns a bare `Inf` and
+  ## strips them. So `jump` was attributed exactly when the probe was
+  ## finite and bare when it was not, which made any `identical()`
+  ## comparison depend on which case had occurred.
+  expect_null(attributes(step$jump))
+  expect_null(attributes(step$ratio))
+
+  skip_if(step$finite, sprintf(
+    "the inner solve converged on this platform: jump %.4g, ratio %.4g",
+    step$jump, step$ratio))
   expect_identical(step$jump, Inf)
   expect_identical(step$ratio, 1)
-  ## The trap that `jump` and `ratio` alone would still fall into.
-  expect_true(isTRUE(step$jump > 0.01) && isTRUE(step$ratio < 3))
-  ## And the field that avoids it.
   expect_false(step$finite)
 })
