@@ -207,3 +207,328 @@ test_that("a real fit can reach the failed-inner-solve case", {
   expect_identical(step$ratio, 1)
   expect_false(step$finite)
 })
+
+## ---------------------------------------------------------------------
+## The undefined GRADIENT, which is a different failure from the
+## undefined objective above and is handled separately.
+##
+## `nlminb` copes with an objective it cannot evaluate, by shrinking the
+## step. It does not cope with a gradient it cannot evaluate: R refuses
+## to pass a non-finite one to the PORT routine behind it and raises
+## instead, so one such evaluation used to end the whole fit, and which
+## evaluations land there depends on the platform's arithmetic. Measured
+## on the censored fixture in `test-likelihood-betabinom.R`: one clone of
+## 174 with a smallest eigenvalue of 4.6e-06 against a cohort median of
+## 9.9e-02, 8 of 184 probe points beside the fit with a non-finite
+## objective, and a restart nudged by 1e-08 dying with "NA/NaN gradient
+## evaluation" on 2 of 40 draws while a fit built fresh at the same
+## nudged point survived on 40 of 40.
+
+## A stub with a cliff in parameter space, which is the shape of the real
+## thing: past `cliff` neither the objective nor the gradient can be
+## evaluated, and the minimum lies beyond it so the optimizer has to walk
+## toward it. `die.at` additionally fails the given gradient evaluations
+## wherever they fall, which is what a platform does. `throw.at` throws
+## from the objective instead, which is what a defect does.
+.cliffStub <- function(start = 0, cliff = 2, target = 5,
+                       die.at = integer(), throw.at = integer(),
+                       beyond = NULL) {
+  st <- new.env(parent = emptyenv())
+  st$n.fn <- 0L
+  st$n.gr <- 0L
+  st$gr.past <- 0L
+  st$fn.at <- numeric(0L)
+  st$ok.at <- numeric(0L)
+  st$fatal.after <- NA_integer_
+  st$ok.before <- numeric(0L)
+  obj <- list(
+    par = c(x = start),
+    fn = function(p) {
+      st$n.fn <- st$n.fn + 1L
+      st$fn.at <- c(st$fn.at, unname(p))
+      if (st$n.fn %in% throw.at) stop("objective defect in the stub")
+      ## Carrying an attribute, because the real Laplace objective
+      ## returns its value with `logarithm` attached from the determinant
+      ## inside it. A stub returning a bare number cannot tell a
+      ## pass-through from an `as.numeric()`.
+      v <- if (unname(p) >= cliff) {
+        ## `beyond` makes the far side finite and far lower, which is the
+        ## objective being unbounded below at the boundary rather than
+        ## merely undefined there.
+        if (is.null(beyond)) NaN else beyond
+      } else {
+        (unname(p) - target)^2
+      }
+      structure(v, logarithm = TRUE)
+    },
+    gr = function(p) {
+      st$n.gr <- st$n.gr + 1L
+      if (unname(p) >= cliff) st$gr.past <- st$gr.past + 1L
+      if (unname(p) >= cliff || st$n.gr %in% die.at) {
+        ## Every component, which is what `TMB` does: its `gr` wraps the
+        ## inner solve in `try()` and turns a failure into
+        ## `rep(NaN, length(x))`. A partly bad gradient would not
+        ## reproduce the `which.max()` failure this file guards.
+        if (is.na(st$fatal.after)) {
+          st$fatal.after <- st$n.fn
+          ## Snapshot, because `ok.at` keeps growing in the attempts that
+          ## run after this one and its last entry would then be theirs.
+          st$ok.before <- st$ok.at
+        }
+        return(matrix(NaN, 1L, length(p)))
+      }
+      st$ok.at <- c(st$ok.at, unname(p))
+      matrix(2 * (unname(p) - target), 1L, 1L)
+    }
+  )
+  list(obj = obj, lower = -10, upper = 10, state = st)
+}
+
+test_that("nlminb asks for a gradient at its start, then only where finite", {
+  ## The fact the design rests on, so it is asserted rather than assumed.
+  ## Past the starting point an undefined gradient always arrives where
+  ## the optimizer has accepted the objective, which is what makes a
+  ## point with an evaluable gradient an accepted iterate and not merely
+  ## one that was tried. The starting point is the exception, asserted at
+  ## the end of this block.
+  s <- .cliffStub()
+  got <- suppressWarnings(
+    stats::nlminb(s$obj$par, s$obj$fn, s$obj$gr,
+                  lower = s$lower, upper = s$upper))
+  expect_true(is.finite(got$objective))
+  ## It walked into the region and stopped at its edge, so the fixture
+  ## did put the cliff in the optimizer's way.
+  expect_gt(s$state$n.fn, s$state$n.gr)
+  expect_equal(unname(got$par), 2)
+  ## And in all of that it never once asked for a gradient out there.
+  expect_identical(s$state$gr.past, 0L)
+
+  ## The exception: at its starting point it asks for both, so a start
+  ## beyond the cliff raises on the first gradient rather than backing
+  ## away from it. That is how an attempt raises having accepted nothing,
+  ## which is the case `.sternaOptimize()` has to refuse.
+  for (start in c(2, 3, 9)) {
+    s2 <- .cliffStub(start = start)
+    bad <- try(suppressWarnings(
+      stats::nlminb(s2$obj$par, s2$obj$fn, s2$obj$gr,
+                    lower = s2$lower, upper = s2$upper)), silent = TRUE)
+    expect_s3_class(attr(bad, "condition"), "error")
+    expect_identical(s2$state$gr.past, 1L, info = format(start))
+  }
+})
+
+test_that(".lastAcceptedIterate records accepted points and passes through", {
+  s <- .cliffStub()
+  tr <- .lastAcceptedIterate(s$obj)
+  expect_null(tr$state$par)
+
+  ## Bit for bit what the gradient returned, shape included. `TMB` hands
+  ## back a matrix and `nlminb` is given it unchanged.
+  g <- tr$gr(c(x = 0))
+  expect_identical(g, s$obj$gr(c(x = 0)))
+  expect_identical(tr$state$par, c(x = 0))
+  expect_identical(tr$state$n, 1L)
+
+  ## A later accepted point replaces it.
+  tr$gr(c(x = 1))
+  expect_identical(tr$state$par, c(x = 1))
+  expect_identical(tr$state$n, 2L)
+
+  ## A point whose gradient cannot be evaluated is not accepted, and does
+  ## not displace what was.
+  expect_true(all(is.na(tr$gr(c(x = 4)))))
+  expect_identical(tr$state$par, c(x = 1))
+  expect_identical(tr$state$n, 2L)
+})
+
+test_that("a stop contributes nothing that can be ranked", {
+  ## The property that matters, and the one a recorded minimum gets
+  ## wrong. The objective carries `+0.5 * log det H` and is unbounded
+  ## below at the boundary, so the attempt walking into it is exactly the
+  ## one whose lowest touched value is lowest. Only an attempt `nlminb`
+  ## returned from may be ranked, and the way to assert that from outside
+  ## is by counting: a stop has to leave an NA in the trace rather than a
+  ## number, so anything that gave it an objective would show up here.
+  ctl <- sternaControl()
+  expect_gte(ctl$n.restart, 1L)
+
+  s <- .cliffStub(die.at = 3L)
+  opt <- .quiet(.sternaOptimize(s, ctl))
+  expect_gte(opt$attempts.raised, 1L)
+  ## On this stub `nlminb` returns a finite objective whenever it returns
+  ## at all, so every non-finite entry in the trace is a stop and the two
+  ## counts have to agree with each other and with the trace.
+  expect_identical(sum(is.na(opt$trace)), opt$attempts.raised)
+  expect_identical(opt$attempts.failed, opt$attempts.raised)
+  ## And the reported objective is the best of the entries that came back
+  ## from `nlminb`, not something a stop supplied.
+  live <- opt$trace[is.finite(opt$trace)]
+  expect_gt(length(live), 0L)
+  expect_identical(opt$objective, min(live))
+
+  ## The end-to-end form, on an objective that really is far lower past
+  ## the boundary. Nothing out there is ever an accepted iterate, because
+  ## its gradient cannot be evaluated, and nothing a stop touched is ever
+  ## ranked, so the fit does not report it.
+  s2 <- .cliffStub(target = 0, cliff = 1, beyond = -1000)
+  opt2 <- .quiet(.sternaOptimize(s2, ctl))
+  expect_true(is.finite(opt2$objective))
+  expect_gt(opt2$objective, -1000)
+  ## The positive control for that: the far side is reachable and is
+  ## lower, so the assertion is not about the fixture refusing to go.
+  expect_identical(as.numeric(s2$obj$fn(c(x = 5))), -1000)
+  expect_true(all(is.na(s2$obj$gr(c(x = 5)))))
+})
+
+test_that("an attempt that stops is an attempt, not the end of the fit", {
+  ctl <- sternaControl()
+  ## The positive control first: with a gradient that fails at an
+  ## accepted point this walk raises, so what is asserted below is about
+  ## the catch and not about `nlminb` being tolerant.
+  s0 <- .cliffStub(die.at = 3L)
+  bare <- try(suppressWarnings(
+    stats::nlminb(s0$obj$par, s0$obj$fn, s0$obj$gr,
+                  lower = s0$lower, upper = s0$upper)), silent = TRUE)
+  expect_s3_class(attr(bare, "condition"), "error")
+  expect_match(conditionMessage(attr(bare, "condition")),
+               "NA/NaN gradient")
+
+  ## Through the engine's loop the same failure is one attempt ending.
+  s <- .cliffStub(die.at = 3L)
+  opt <- .quiet(.sternaOptimize(s, ctl))
+  expect_true(is.finite(opt$objective))
+  expect_identical(opt$tries, ctl$n.restart + 1L)
+  expect_gte(opt$attempts.raised, 1L)
+  expect_true(any(is.na(opt$trace)))
+
+  expect_lt(abs(unname(opt$par) - 2), 1e-6)
+})
+
+test_that("a restart begins at the last accepted point, not at the start", {
+  ## Asserted where it happens rather than through convergence, because
+  ## three attempts from the start would also arrive and the assertion
+  ## would be about nothing. On a stop `opt$par` is the unchanged start,
+  ## so writing `par <- opt$par` sends the next attempt back to the
+  ## beginning and nothing downstream would show it.
+  s <- .cliffStub(die.at = 3L)
+  opt <- .quiet(.sternaOptimize(s, sternaControl()))
+  expect_gte(opt$attempts.raised, 1L)
+  expect_false(is.na(s$state$fatal.after))
+
+  ## The first objective evaluation after the stop is the next attempt's
+  ## starting point.
+  resumed <- s$state$fn.at[s$state$fatal.after + 1L]
+  expect_false(is.na(resumed))
+  ## It is the last point whose gradient could be evaluated before the
+  ## stop, and it is not where the search began.
+  before <- s$state$ok.before
+  expect_gt(length(before), 0L)
+  expect_identical(resumed, before[length(before)])
+  expect_false(isTRUE(all.equal(resumed, unname(s$obj$par))))
+})
+
+test_that("a non-gradient error is a defect and still aborts", {
+  ## The filter on the catch. Without it any exception from inside the
+  ## objective comes back as a fit whose `convergence$message` carries
+  ## its own cause while the abort text blames the positive-definite
+  ## boundary, which is the opposite of failing fast.
+  s <- .cliffStub(throw.at = 3L)
+  expect_error(.quiet(.sternaOptimize(s, sternaControl())),
+               "objective defect in the stub")
+
+  ## And the gradient error, on the same stub shape, does not abort. The
+  ## pair is what shows the filter discriminates rather than catching
+  ## nothing or everything.
+  s2 <- .cliffStub(die.at = 3L)
+  expect_no_error(.quiet(.sternaOptimize(s2, sternaControl())))
+})
+
+test_that("every attempt stopping is refused, not reported as a fit", {
+  ## Different in kind from one attempt stopping: there is no point any
+  ## attempt returned from, so this aborts with the package's own message
+  ## rather than reporting a start value.
+  s <- .cliffStub(start = 3)
+  expect_error(.quiet(.sternaOptimize(s, sternaControl())),
+               "reached a usable point")
+
+  ## Reachable with the objective fine everywhere and every gradient
+  ## failing from the first. Both of these are stops, the one above
+  ## included: `nlminb` asks for the gradient at its starting point
+  ## whatever the objective says.
+  s2 <- .cliffStub(cliff = 1e6, die.at = 1:1000)
+  err <- expect_error(.quiet(.sternaOptimize(s2, sternaControl())),
+                      "reached a usable point")
+  expect_match(conditionMessage(err), "could not be evaluated")
+
+  ## And that line is conditional, which only a failure that does not
+  ## stop can show. Here every objective is undefined and every gradient
+  ## is fine, so `nlminb` returns a non-finite objective rather than
+  ## raising, and reporting the boundary would be wrong.
+  flat <- list(
+    obj = list(par = c(x = 0),
+               fn = function(p) NaN,
+               gr = function(p) matrix(1, 1L, 1L)),
+    lower = -10, upper = 10)
+  err2 <- expect_error(.quiet(.sternaOptimize(flat, sternaControl())),
+                       "reached a usable point")
+  expect_no_match(conditionMessage(err2), "could not be evaluated")
+})
+
+test_that(".sternaStepTest survives a gradient it cannot evaluate", {
+  ## What `.fitSterna()` does with the point `.sternaOptimize()` now
+  ## reports. It calls this before it warns, so this raising would turn
+  ## "NA/NaN gradient evaluation" into "argument is of length zero" in
+  ## exactly the case the catch exists for. `TMB` returns every gradient
+  ## component as NaN rather than some of them, so `which.max(abs(g))` is
+  ## `integer(0)` and indexing with it gives `numeric(0)`.
+  expect_length(which.max(abs(rep(NaN, 3))), 0L)
+
+  dead <- list(fn = function(p) structure(1, logarithm = TRUE),
+               gr = function(p) matrix(NaN, 1L, length(p)))
+  st <- .sternaStepTest(dead, c(x = 1, y = 2))
+  expect_false(st$gradient)
+  expect_false(st$finite)
+  expect_identical(st$jump, Inf)
+  expect_identical(st$ratio, 1)
+  expect_true(is.na(st$index))
+  expect_true(is.na(st$parameter))
+
+  ## A gradient with only some components bad still has a steepest
+  ## direction among the rest, and must not be reported as unevaluable.
+  part <- list(fn = function(p) structure(sum(unname(p)^2),
+                                          logarithm = TRUE),
+               gr = function(p) matrix(c(NaN, 3), 1L, 2L))
+  sp <- .sternaStepTest(part, c(x = 1, y = 2))
+  expect_true(sp$gradient)
+  expect_identical(sp$index, 2L)
+  expect_identical(sp$parameter, "y")
+
+  ## And it is reached from the real fit's own machinery, not only from a
+  ## stub: on the singular cohort the step test is called at a point
+  ## whose gradient is all non-finite and returns rather than raising.
+  f <- .singularFixture()
+  j <- which(names(f$opt$par) == "log.eta.sd")
+  p <- f$opt$par
+  p[j] <- p[j] - 1e-8
+  g <- suppressWarnings(as.vector(f$obj$gr(p)))
+  skip_if(any(is.finite(g)),
+          "the inner solve holds at this probe on this platform")
+  expect_false(suppressWarnings(.sternaStepTest(f$obj, p))$gradient)
+})
+
+test_that("a non-finite gradient at the reported point still warns", {
+  ## `.fitSterna()` gates its warnings on the reported gradient, and that
+  ## gradient is not finite when an attempt stopped on one it could not
+  ## evaluate. Written as `gnorm >= tol` the condition would be NA there
+  ## and the fit would die on the test for it rather than warn, so the
+  ## predicate is its own function and this is an assertion about that
+  ## function and not about R's arithmetic.
+  tol <- sternaControl()$grad.tol
+  expect_false(.gradAlarm(tol / 10, tol))
+  expect_true(.gradAlarm(tol * 10, tol))
+  expect_true(.gradAlarm(1e8, tol))
+  ## These three are what a `>=` gets wrong.
+  expect_true(.gradAlarm(NaN, tol))
+  expect_true(.gradAlarm(NA_real_, tol))
+  expect_true(.gradAlarm(Inf, tol))
+})

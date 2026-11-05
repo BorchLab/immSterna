@@ -582,7 +582,12 @@ selectK <- function(x, n.basis, lambda, seed, nest.by,
       list(opt = opt, pl = pl)
     }, error = function(e) NULL)
   })
-  got <- !vapply(tries, is.null, logical(1L))
+  ## A start whose gradient cannot be evaluated at the point it stopped is
+  ## dropped with the ones that could not be optimized at all.
+  got <- !vapply(tries, is.null, logical(1L)) &
+    vapply(tries, function(t) {
+      !is.null(t) && is.finite(t$opt$gradient.norm)
+    }, logical(1L))
   if (!any(got)) {
     cli::cli_abort(c(
       "No start out of {.val {n.start}} could be optimized at

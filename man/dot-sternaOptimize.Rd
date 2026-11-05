@@ -12,7 +12,10 @@
 \item{control}{Output of \code{\link[=sternaControl]{sternaControl()}}.}
 }
 \value{
-The \code{nlminb} result, with \code{tries} and \code{gradient.norm} added.
+The \code{nlminb} result, with \code{tries}, \code{gradient.norm},
+\code{attempts.failed} (attempts that produced no usable point) and
+\code{attempts.raised} (attempts that stopped on a gradient that could
+not be evaluated, whether or not they had gained ground) added.
 }
 \description{
 Run the outer optimizer, restarting while the gradient is large

@@ -527,11 +527,67 @@ sternaControl <- function(likelihood = c("nbinom", "beta-binomial"),
        lower = lower, upper = upper, K = K, random = re)
 }
 
+#' Remember the last point the outer optimizer accepted
+#'
+#' The marginal objective is undefined wherever a clone's inner Hessian
+#' leaves the positive-definite cone, and that boundary runs close to the
+#' fitted point of any cohort carrying a weakly identified clone. There,
+#' `nlminb` raises rather than returning: R refuses to pass it a
+#' non-finite gradient. The attempt ends with nothing to show, and the
+#' restarts then begin again from the initial values.
+#'
+#' @param obj An `RTMB` objective with random effects.
+#' @return A list with `gr`, to pass to [stats::nlminb()] in place of
+#'   `obj$gr`, and `state`, an environment whose `par` is the last point
+#'   whose gradient could be evaluated, or `NULL`.
+#' @keywords internal
+.lastAcceptedIterate <- function(obj) {
+  ## An environment rather than `<<-`, which this package does not use.
+  state <- new.env(parent = emptyenv())
+  state$par <- NULL
+  state$n <- 0L
+  list(
+    state = state,
+    gr = function(p) {
+      g <- obj$gr(p)
+      ## Handed back exactly as it came, shape and attributes included.
+      ## The objective next to this boundary is chaotic enough that an
+      ## identity holding only to a tolerance is not an identity.
+      if (all(is.finite(g))) {
+        state$par <- p
+        state$n <- state$n + 1L
+      }
+      g
+    }
+  )
+}
+
+#' Does the reported gradient warrant a warning?
+#'
+#' Negated rather than written as `gnorm >= tol`, so that a gradient which
+#' is not finite at the reported point warns instead of making the
+#' condition `NA` and killing the fit on the test for it. That case is
+#' reachable: an attempt can stop because the gradient where it stood
+#' could not be evaluated, and the gradient recomputed there is then not
+#' finite either. It is the loudest case there is, so it is the last one
+#' that should abort on its own.
+#'
+#' @param gnorm Largest absolute gradient component, possibly not finite.
+#' @param tol Tolerance from [sternaControl()].
+#' @return `TRUE` when the fit should warn.
+#' @keywords internal
+.gradAlarm <- function(gnorm, tol) {
+  !isTRUE(gnorm < tol)
+}
+
 #' Run the outer optimizer, restarting while the gradient is large
 #'
 #' @param built Output of [.sternaADFun()].
 #' @param control Output of [sternaControl()].
-#' @return The `nlminb` result, with `tries` and `gradient.norm` added.
+#' @return The `nlminb` result, with `tries`, `gradient.norm`,
+#'   `attempts.failed` (attempts that produced no usable point) and
+#'   `attempts.raised` (attempts that stopped on a gradient that could
+#'   not be evaluated, whether or not they had gained ground) added.
 #' @keywords internal
 .sternaOptimize <- function(built, control) {
   obj <- built$obj
@@ -542,24 +598,74 @@ sternaControl <- function(likelihood = c("nbinom", "beta-binomial"),
               trace = if (control$trace) 1L else 0L)
   best <- NULL
   trace <- numeric(0L)
+  ## Two counts, because an attempt that stopped on a gradient it could
+  ## not evaluate is not the same event as an attempt that produced no
+  ## usable objective. The first is the positive-definite boundary and
+  ## the second includes a flat objective, and a reader needs to tell
+  ## them apart.
+  tally <- new.env(parent = emptyenv())
+  tally$raised <- 0L
+  barren <- 0L
+  track <- .lastAcceptedIterate(obj)
   for (tries in seq_len(control$n.restart + 1L)) {
     ## reason: the Laplace approximation returns NaN wherever the inner
     ## Newton fails.
-    opt <- suppressWarnings(
-      nlminb(par, obj$fn, obj$gr, lower = built$lower, upper = built$upper,
-             control = ctl))
+    opt <- tryCatch(
+      suppressWarnings(
+        nlminb(par, obj$fn, track$gr, lower = built$lower,
+               upper = built$upper, control = ctl)),
+      ## reason: the one error `nlminb` raises when R refuses to hand it
+      ## a non-finite gradient is this boundary, and it ends the attempt
+      ## rather than the fit. Any other error is a defect in the
+      ## objective and is re-raised, because a fit returned from one
+      ## would carry its own cause in `convergence$message` and read as
+      ## a boundary stop that never happened.
+      error = function(e) {
+        if (!grepl("NA/NaN gradient evaluation", conditionMessage(e),
+                   fixed = TRUE)) {
+          stop(e)
+        }
+        tally$raised <- tally$raised + 1L
+        list(objective = NA_real_, par = par, convergence = 1L,
+             iterations = NA_integer_, message = conditionMessage(e))
+      })
+    if (!is.finite(opt$objective)) barren <- barren + 1L
     trace <- c(trace, opt$objective)
-    ## Keep the best, never the last.
+    ## Keep the best, never the last. Only an attempt `nlminb` returned
+    ## from is ranked: its objective is the value at the point it
+    ## returned, while a stop has no such point, and this objective is
+    ## unbounded below at the boundary so anything less certain than a
+    ## returned optimum would systematically outrank one.
     if (is.finite(opt$objective) &&
         (is.null(best) || opt$objective < best$objective)) {
       best <- opt
     }
-    par <- opt$par
+    ## After a stop, carry on from the last point whose gradient could be
+    ## evaluated, which is one the optimizer accepted, rather than from
+    ## the initial values again.
+    par <- if (is.finite(opt$objective)) {
+      opt$par
+    } else if (!is.null(track$state$par)) {
+      track$state$par
+    } else {
+      par
+    }
   }
   if (is.null(best)) {
+    ## Named by what actually happened, because the two causes call for
+    ## different things from the reader and an attempt that raised did
+    ## not return an objective at all.
+    n.try <- length(trace)
     cli::cli_abort(c(
-      "Every optimizer attempt returned a non-finite objective.",
-      i = "Values seen: {.val {signif(trace, 6)}}.",
+      "No optimizer attempt out of {.val {n.try}} reached a usable
+       point.",
+      i = "Objectives seen: {.val {signif(trace, 6)}}, with {.val {NA}}
+           where the attempt stopped before improving on its start.",
+      if (tally$raised > 0L) {
+        c(i = "{tally$raised} of them stopped on a gradient that could
+               not be evaluated, which is the positive-definite boundary
+               rather than a flat objective.")
+      },
       i = "The Laplace approximation fails this way when the inner Hessian
            is singular. Try a smaller {.arg n.basis}, or a narrower
            {.arg sd.bound} in {.fn sternaControl}."
@@ -567,7 +673,12 @@ sternaControl <- function(likelihood = c("nbinom", "beta-binomial"),
   }
   best$tries <- length(trace)
   best$trace <- trace
-  ## Reported, not used as a convergence test. See sternaControl().
+  best$attempts.failed <- barren
+  best$attempts.raised <- tally$raised
+  ## Reported, not used as a convergence test. See sternaControl(). Taken
+  ## from the raw objective, so it is the true gradient at the reported
+  ## point, and it is not finite when that point is one the optimizer
+  ## stopped at because the gradient there could not be evaluated.
   best$gradient.norm <- max(abs(obj$gr(best$par)))
   best
 }
@@ -583,11 +694,34 @@ sternaControl <- function(likelihood = c("nbinom", "beta-binomial"),
 #' @param obj An `RTMB` objective with random effects.
 #' @param par Fitted fixed-effect vector.
 #' @param eps Size of the smaller probe step.
+#' The gradient at `par` may itself fail to evaluate, which is the case
+#' this is called in most often, so it is handled rather than assumed
+#' away. `TMB` does not return a partly bad gradient: its `gr` wraps the
+#' inner solve in `try()` and turns a failure into `rep(NaN, length(x))`,
+#' every component. `which.max()` of that is `integer(0)`, so indexing
+#' with it gives `numeric(0)` and the comparison below used to raise
+#' "argument is of length zero". There is then no steepest direction to
+#' probe along and no parameter to name, which is reported as such.
+#'
 #' @return A list with the `jump` at `eps`, the `ratio` of the change at
-#'   `10 * eps` to the change at `eps`, and the `index` probed.
+#'   `10 * eps` to the change at `eps`, the `index` probed and whether
+#'   the probes were `finite`. When the gradient at `par` cannot be
+#'   evaluated, `index` and `parameter` are `NA` and `gradient` is
+#'   `FALSE`.
 #' @keywords internal
 .sternaStepTest <- function(obj, par, eps = 1e-7) {
   g <- as.vector(obj$gr(par))
+  if (!any(is.finite(g))) {
+    ## Same outcome as a non-finite probe, because it is the same fact
+    ## about the objective, reached one step earlier.
+    return(list(jump = Inf, ratio = 1, index = NA_integer_,
+                parameter = NA_character_, finite = FALSE,
+                gradient = FALSE))
+  }
+  ## No masking of the remaining non-finite components is needed, because
+  ## `which.max()` drops them: `which.max(abs(c(NaN, 3)))` is 2. Masking
+  ## them to zero changes nothing, which a mutation of this line
+  ## confirmed, so the line is not here.
   j <- which.max(abs(g))
   dir <- if (g[j] > 0) -1 else 1
   v0 <- obj$fn(par)
@@ -607,7 +741,8 @@ sternaControl <- function(likelihood = c("nbinom", "beta-binomial"),
   if (!is.finite(d2)) d2 <- Inf
   list(jump = d1,
        ratio = if (d1 > 0 && is.finite(d1)) d2 / d1 else 1,
-       index = j, parameter = names(par)[j], finite = finite)
+       index = j, parameter = names(par)[j], finite = finite,
+       gradient = TRUE)
 }
 
 #' Simplex weights from softmax parameters
@@ -641,7 +776,7 @@ sternaControl <- function(likelihood = c("nbinom", "beta-binomial"),
   pl <- obj$env$parList(opt$par, obj$env$last.par.best)
   cond <- .cloneConditioning(obj, obj$env$last.par.best, pl, K, rownames(x))
 
-  if (gnorm >= control$grad.tol) {
+  if (.gradAlarm(gnorm, control$grad.tol)) {
     if (cond$n.bad > 0L) {
       ## The clone named and the eigenvalue quoted have to be the same clone.
       nm <- names(cond$bad)
@@ -678,6 +813,22 @@ sternaControl <- function(likelihood = c("nbinom", "beta-binomial"),
              Narrowing {.arg sd.bound} in {.fn sternaControl} hides it by
              pinning the prior width that is already the only reason most
              blocks are positive definite."
+      ))
+    } else if (!step$gradient) {
+      ## Before the branch below, which names the parameter it probed
+      ## along. There is none here: the gradient at the reported point
+      ## could not be evaluated, so there was no direction to probe.
+      cli::cli_warn(c(
+        "The marginal gradient cannot be evaluated at the fitted point.",
+        x = "The inner Newton fails there, so {.fn nlminb} stopped rather
+             than returning, and this is the last point it accepted.",
+        i = "Every per-clone block has to be positive definite for the
+             marginal to exist, and at least one is not. The weights and
+             amplitudes are still each clone's own conditional modes. The
+             basis, the prior widths and the dispersion should not be
+             quoted from this fit.",
+        i = "Refitting from a different {.arg seed}, or a smaller
+             {.arg n.basis}, is what recovers it."
       ))
     } else if (!step$finite) {
       cli::cli_warn(c(
@@ -775,6 +926,8 @@ sternaControl <- function(likelihood = c("nbinom", "beta-binomial"),
                            gradient.norm = gnorm,
                            tries = opt$tries,
                            trace = opt$trace,
+                           attempts.failed = opt$attempts.failed,
+                           attempts.raised = opt$attempts.raised,
                            step.test = step,
                            conditioning = cond,
                            collapse = collapse,

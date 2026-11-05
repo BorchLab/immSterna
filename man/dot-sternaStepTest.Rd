@@ -11,11 +11,22 @@
 
 \item{par}{Fitted fixed-effect vector.}
 
-\item{eps}{Size of the smaller probe step.}
+\item{eps}{Size of the smaller probe step.
+The gradient at \code{par} may itself fail to evaluate, which is the case
+this is called in most often, so it is handled rather than assumed
+away. \code{TMB} does not return a partly bad gradient: its \code{gr} wraps the
+inner solve in \code{try()} and turns a failure into \code{rep(NaN, length(x))},
+every component. \code{which.max()} of that is \code{integer(0)}, so indexing
+with it gives \code{numeric(0)} and the comparison below used to raise
+"argument is of length zero". There is then no steepest direction to
+probe along and no parameter to name, which is reported as such.}
 }
 \value{
 A list with the \code{jump} at \code{eps}, the \code{ratio} of the change at
-\code{10 * eps} to the change at \code{eps}, and the \code{index} probed.
+\code{10 * eps} to the change at \code{eps}, the \code{index} probed and whether
+the probes were \code{finite}. When the gradient at \code{par} cannot be
+evaluated, \code{index} and \code{parameter} are \code{NA} and \code{gradient} is
+\code{FALSE}.
 }
 \description{
 The Laplace objective is only as smooth as the inner mode is unique,

@@ -769,3 +769,32 @@ test_that("the table carries no column the rule does not use", {
   expect_true(is.na(a$gain[a$n.basis == 1L]))
   expect_true(is.na(a$p.value[a$n.basis == 1L]))
 })
+
+test_that("a start with no evaluable gradient is dropped, not indexed", {
+  ## `.sternaShared()` picks the best start by smallest gradient, and
+  ## `.sternaOptimize()` can now report a point whose gradient could not
+  ## be evaluated there: that is the right answer for a single fit, where
+  ## the warning machinery explains it, and useless for a choice between
+  ## starts. `which.min()` of a non-finite vector is `integer(0)`, so a
+  ## start left in would turn a clear refusal into a subscript error.
+  set.seed(4)
+  tr <- .nullFlatSet(4L, 12L, times = c(0, 30, 90, 180))
+  ctl <- sternaControl(n.restart = 0L)
+  spec <- .psplineSpec(c(0, 180), ctl$spline.dim, ctl$degree,
+                       ctl$penalty.order)
+
+  ## Every start reports a point it cannot score. The mock evaluates the
+  ## objective first so that the `parList()` call after it succeeds,
+  ## because a start that fails for some other reason would reach the
+  ## same refusal and the assertion would be about nothing.
+  testthat::local_mocked_bindings(
+    .sternaOptimize = function(built, control) {
+      invisible(built$obj$fn(built$obj$par))
+      list(par = built$obj$par, objective = 1, convergence = 1L,
+           iterations = NA_integer_, message = "stub", tries = 1L,
+           trace = 1, attempts.failed = 0L, attempts.raised = 1L,
+           gradient.norm = NaN)
+    })
+  expect_error(.hush(.sternaShared(tr, 2L, 0.1, 1L, ctl, spec, 2L)),
+               "could be optimized")
+})
