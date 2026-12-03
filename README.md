@@ -1,4 +1,4 @@
-<img src="man/figures/logo.png" align="right" width="150" alt="immSterna hex sticker" />
+
 
 # immSterna
 
@@ -10,6 +10,8 @@ ecosystem.
 
 <!-- badges: start -->
 <!-- badges: end -->
+
+<img src="man/figures/logo.png" align="right" width="150" alt="immSterna hex sticker" />
 
 ## The model
 
