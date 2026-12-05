@@ -1,4 +1,6 @@
-
+<p align="right">
+  <img src="man/figures/logo.png" height="139" alt="immSterna hex sticker" />
+</p>
 
 # immSterna
 
@@ -10,8 +12,6 @@ ecosystem.
 
 <!-- badges: start -->
 <!-- badges: end -->
-
-<img src="man/figures/logo.png" align="right" width="150" alt="immSterna hex sticker" />
 
 ## The model
 
@@ -52,7 +52,7 @@ subjects.
 ## Installation
 
 ```r
-devtools::install("BorchLab/immSterna")
+remotes::install_github("BorchLab/immSterna")
 ```
 
 Requires R 4.5 or later.

@@ -14,6 +14,12 @@ jobs:
     env:
       GITHUB_PAT: ${{ secrets.GITHUB_TOKEN }}
       _R_CHECK_FORCE_SUGGESTS_: false
+      ## scRepertoire 2.8.0 and earlier import evmix, which is archived on
+      ## CRAN. Both Bioc 3.23 and 3.24 pair with R 4.6, so pak can resolve
+      ## R-release to 3.23 and pick up that scRepertoire. Pin the current
+      ## release, which carries scRepertoire 2.10.0 and no evmix.
+      ## Revisit when Bioconductor 3.25 is released.
+      R_BIOC_VERSION: "3.24"
 
     steps:
       - uses: actions/checkout@v4
